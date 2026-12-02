@@ -440,6 +440,28 @@ func TestReconcileGenericJob(t *testing.T) {
 					Obj(),
 			},
 		},
+		"update workload to match job keeps the yield time": {
+			req: baseReq,
+			job: baseJob.Clone().
+				Parallelism(5).
+				Obj(),
+			podSets: []kueue.PodSet{
+				*utiltestingapi.MakePodSet("main", 5).Obj(),
+			},
+			objs: []client.Object{
+				baseWl.Clone().Name("job-test-job-1").
+					PodSets(*utiltestingapi.MakePodSet("main", 1).Obj()).
+					YieldTime(reservedAt).
+					Obj(),
+			},
+			wantWorkloads: []kueue.Workload{
+				*baseWl.Clone().Name("job-test-job-1").
+					ResourceVersion("2").
+					PodSets(*utiltestingapi.MakePodSet("main", 5).Obj()).
+					YieldTime(reservedAt).
+					Obj(),
+			},
+		},
 		"job with AdmissionGatedBy annotation should create workload with annotation": {
 			featureGates: map[featuregate.Feature]bool{features.AdmissionGatedBy: true},
 			req:          baseReq,

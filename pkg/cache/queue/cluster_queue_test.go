@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/component-base/featuregate"
 	testingclock "k8s.io/utils/clock/testing"
 
 	config "sigs.k8s.io/kueue/apis/config/v1beta2"
@@ -1977,6 +1978,100 @@ func TestStrictFIFO(t *testing.T) {
 				t.Errorf("Popped workload %q want %q", got.Obj.Name, tc.expected)
 			}
 		})
+	}
+}
+
+func TestClusterQueueOrderWithYieldTime(t *testing.T) {
+	t1 := time.Now().Truncate(time.Second)
+	t2 := t1.Add(time.Second)
+	t3 := t2.Add(time.Second)
+	t4 := t3.Add(time.Second)
+	cases := map[string]struct {
+		workloads    []*kueue.Workload
+		featureGates map[featuregate.Feature]bool
+		want         []string
+	}{
+		"a workload that yielded waits behind the workloads that were already pending": {
+			workloads: []*kueue.Workload{
+				utiltestingapi.MakeWorkload("j1", "").Creation(t1).YieldTime(t3).Obj(),
+				utiltestingapi.MakeWorkload("j4", "").Creation(t2).Obj(),
+				utiltestingapi.MakeWorkload("j5", "").Creation(t4).Obj(),
+			},
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want:         []string{"j4", "j1", "j5"},
+		},
+		"the yield time is not used when the gate is disabled": {
+			workloads: []*kueue.Workload{
+				utiltestingapi.MakeWorkload("j1", "").Creation(t1).YieldTime(t3).Obj(),
+				utiltestingapi.MakeWorkload("j4", "").Creation(t2).Obj(),
+				utiltestingapi.MakeWorkload("j5", "").Creation(t4).Obj(),
+			},
+			want: []string{"j1", "j4", "j5"},
+		},
+		"the yield time does not change the order across priorities": {
+			workloads: []*kueue.Workload{
+				utiltestingapi.MakeWorkload("high", "").
+					Creation(t1).
+					YieldTime(t4).
+					PodPriorityClassRef("highPriority").
+					Priority(highPriority).
+					Obj(),
+				utiltestingapi.MakeWorkload("low", "").
+					Creation(t2).
+					PodPriorityClassRef("lowPriority").
+					Priority(lowPriority).
+					Obj(),
+			},
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want:         []string{"high", "low"},
+		},
+		"the eviction time by PodsReady timeout comes before the yield time": {
+			workloads: []*kueue.Workload{
+				utiltestingapi.MakeWorkload("evicted", "").
+					Creation(t1).
+					YieldTime(t2).
+					Condition(metav1.Condition{
+						Type:               kueue.WorkloadEvicted,
+						Status:             metav1.ConditionTrue,
+						LastTransitionTime: metav1.NewTime(t4),
+						Reason:             kueue.WorkloadEvictedByPodsReadyTimeout,
+						Message:            "by test",
+					}).
+					Obj(),
+				utiltestingapi.MakeWorkload("pending", "").Creation(t3).Obj(),
+			},
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want:         []string{"pending", "evicted"},
+		},
+	}
+	for _, strategy := range []kueue.QueueingStrategy{kueue.StrictFIFO, kueue.BestEffortFIFO} {
+		for name, tc := range cases {
+			t.Run(fmt.Sprintf("%s/%s", strategy, name), func(t *testing.T) {
+				features.SetFeatureGatesDuringTest(t, tc.featureGates)
+				ctx, log := utiltesting.ContextWithLog(t)
+				q, err := newClusterQueue(ctx,
+					&kueue.ClusterQueue{
+						Spec: kueue.ClusterQueueSpec{
+							QueueingStrategy: strategy,
+						},
+					}, nil,
+					workload.Ordering{PodsReadyRequeuingTimestamp: config.EvictionTimestamp},
+					nil, nil)
+				if err != nil {
+					t.Fatalf("Failed creating ClusterQueue %v", err)
+				}
+				for _, w := range tc.workloads {
+					q.PushOrUpdate(workload.NewInfo(log, w))
+				}
+				var got []string
+				for wl := q.Pop(); wl != nil; wl = q.Pop() {
+					got = append(got, wl.Obj.Name)
+				}
+				if diff := cmp.Diff(tc.want, got); diff != "" {
+					t.Errorf("Unexpected order (-want,+got):\n%s", diff)
+				}
+			})
+		}
 	}
 }
 
