@@ -2076,10 +2076,12 @@ func TestGetQueueOrderTimestamp(t *testing.T) {
 
 	creationTime := metav1.Now()
 	conditionTime := metav1.NewTime(creationTime.Add(time.Hour))
+	yieldTime := metav1.NewTime(creationTime.Add(2 * time.Hour))
 
 	cases := map[string]struct {
-		wl   *kueue.Workload
-		want map[Ordering]metav1.Time
+		wl           *kueue.Workload
+		featureGates map[featuregate.Feature]bool
+		want         map[Ordering]metav1.Time
 	}{
 		"no condition": {
 			wl: utiltestingapi.MakeWorkload("name", "ns").
@@ -2135,12 +2137,218 @@ func TestGetQueueOrderTimestamp(t *testing.T) {
 				creationOrdering: creationTime,
 			},
 		},
+		"yield time": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: creationTime,
+				creationOrdering: creationTime,
+			},
+		},
+		"yield time and evicted by preemption": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Condition(metav1.Condition{
+					Type:               kueue.WorkloadEvicted,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: conditionTime,
+					Reason:             kueue.WorkloadEvictedByPreemption,
+				}).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: creationTime,
+				creationOrdering: creationTime,
+			},
+		},
+		"yield time and evicted by PodsReady timeout": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Condition(metav1.Condition{
+					Type:               kueue.WorkloadEvicted,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: conditionTime,
+					Reason:             kueue.WorkloadEvictedByPodsReadyTimeout,
+				}).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: conditionTime,
+				creationOrdering: creationTime,
+			},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			features.SetFeatureGatesDuringTest(t, tc.featureGates)
 			for ordering, want := range tc.want {
 				gotTime := ordering.GetQueueOrderTimestamp(tc.wl)
 				if diff := cmp.Diff(*gotTime, want); diff != "" {
+					t.Errorf("Unexpected time (-want,+got):\n%s", diff)
+				}
+			}
+		})
+	}
+}
+
+func TestGetQueueOrderTimestampInClusterQueue(t *testing.T) {
+	var (
+		evictionOrdering = Ordering{PodsReadyRequeuingTimestamp: config.EvictionTimestamp}
+		creationOrdering = Ordering{PodsReadyRequeuingTimestamp: config.CreationTimestamp}
+	)
+
+	creationTime := metav1.NewTime(time.Now().Truncate(time.Second))
+	earlierTime := metav1.NewTime(creationTime.Add(-time.Hour))
+	yieldTime := metav1.NewTime(creationTime.Add(time.Hour))
+	conditionTime := metav1.NewTime(creationTime.Add(2 * time.Hour))
+
+	cases := map[string]struct {
+		wl           *kueue.Workload
+		featureGates map[featuregate.Feature]bool
+		want         map[Ordering]metav1.Time
+	}{
+		"no yield time": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: creationTime,
+				creationOrdering: creationTime,
+			},
+		},
+		"yield time": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: yieldTime,
+				creationOrdering: yieldTime,
+			},
+		},
+		"yield time earlier than the creation time": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(earlierTime.Time).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: earlierTime,
+				creationOrdering: earlierTime,
+			},
+		},
+		"yield time with the gate disabled": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Obj(),
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: creationTime,
+				creationOrdering: creationTime,
+			},
+		},
+		"yield time and evicted by preemption": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Condition(metav1.Condition{
+					Type:               kueue.WorkloadEvicted,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: conditionTime,
+					Reason:             kueue.WorkloadEvictedByPreemption,
+				}).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: yieldTime,
+				creationOrdering: yieldTime,
+			},
+		},
+		"yield time and evicted by PodsReady timeout": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Condition(metav1.Condition{
+					Type:               kueue.WorkloadEvicted,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: conditionTime,
+					Reason:             kueue.WorkloadEvictedByPodsReadyTimeout,
+				}).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: conditionTime,
+				creationOrdering: creationTime,
+			},
+		},
+		"yield time after an eviction by PodsReady timeout": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Condition(metav1.Condition{
+					Type:               kueue.WorkloadEvicted,
+					Status:             metav1.ConditionFalse,
+					LastTransitionTime: conditionTime,
+					Reason:             kueue.WorkloadEvictedByPodsReadyTimeout,
+				}).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: yieldTime,
+				creationOrdering: yieldTime,
+			},
+		},
+		"yield time and evicted by an admission check": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Condition(metav1.Condition{
+					Type:               kueue.WorkloadEvicted,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: conditionTime,
+					Reason:             kueue.WorkloadEvictedByAdmissionCheck,
+				}).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{features.YieldTime: true},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: conditionTime,
+				creationOrdering: conditionTime,
+			},
+		},
+		"yield time and preempted by reclaim while borrowing": {
+			wl: utiltestingapi.MakeWorkload("name", "ns").
+				Creation(creationTime.Time).
+				YieldTime(yieldTime.Time).
+				Condition(metav1.Condition{
+					Type:               kueue.WorkloadPreempted,
+					Status:             metav1.ConditionTrue,
+					LastTransitionTime: conditionTime,
+					Reason:             kueue.InCohortReclaimWhileBorrowingReason,
+				}).
+				Obj(),
+			featureGates: map[featuregate.Feature]bool{
+				features.YieldTime:                   true,
+				features.PrioritySortingWithinCohort: false,
+			},
+			want: map[Ordering]metav1.Time{
+				evictionOrdering: metav1.NewTime(conditionTime.Add(time.Millisecond)),
+				creationOrdering: metav1.NewTime(conditionTime.Add(time.Millisecond)),
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			features.SetFeatureGatesDuringTest(t, tc.featureGates)
+			for ordering, want := range tc.want {
+				gotTime := ordering.GetQueueOrderTimestampInClusterQueue(tc.wl)
+				if diff := cmp.Diff(want, *gotTime); diff != "" {
 					t.Errorf("Unexpected time (-want,+got):\n%s", diff)
 				}
 			}

@@ -1328,6 +1328,32 @@ type Ordering struct {
 // GetQueueOrderTimestamp return the timestamp to be used by the scheduler. It could
 // be the workload creation time or the last time a PodsReady timeout has occurred.
 func (o Ordering) GetQueueOrderTimestamp(w *kueue.Workload) *metav1.Time {
+	if ts := o.evictionOrPreemptionTimestamp(w); ts != nil {
+		return ts
+	}
+	return &w.CreationTimestamp
+}
+
+// GetQueueOrderTimestampInClusterQueue returns the timestamp to order pending
+// workloads of the same priority within a ClusterQueue. It is the same as
+// GetQueueOrderTimestamp, except that when the YieldTime feature gate is enabled,
+// it uses spec.yieldTime in place of the creation time for a workload that is
+// not evicted by PodsReadyTimeout.
+func (o Ordering) GetQueueOrderTimestampInClusterQueue(w *kueue.Workload) *metav1.Time {
+	if ts := o.evictionOrPreemptionTimestamp(w); ts != nil {
+		return ts
+	}
+	if features.Enabled(features.YieldTime) && w.Spec.YieldTime != nil {
+		if _, evictedByTimeout := workloadevict.IsEvictedByPodsReadyTimeout(w); !evictedByTimeout {
+			return w.Spec.YieldTime
+		}
+	}
+	return &w.CreationTimestamp
+}
+
+// evictionOrPreemptionTimestamp returns the eviction or preemption time that
+// orders the workload, or nil if the workload is ordered by another time.
+func (o Ordering) evictionOrPreemptionTimestamp(w *kueue.Workload) *metav1.Time {
 	if o.PodsReadyRequeuingTimestamp == config.EvictionTimestamp {
 		if evictedCond, evictedByTimeout := IsEvictedByPodsReadyTimeout(w); evictedByTimeout {
 			return &evictedCond.LastTransitionTime
@@ -1345,7 +1371,7 @@ func (o Ordering) GetQueueOrderTimestamp(w *kueue.Workload) *metav1.Time {
 			return &metav1.Time{Time: preemptedCond.LastTransitionTime.Add(time.Millisecond)}
 		}
 	}
-	return &w.CreationTimestamp
+	return nil
 }
 
 // HasQuotaReservation checks if workload is admitted based on conditions

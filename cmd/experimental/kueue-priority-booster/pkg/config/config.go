@@ -40,7 +40,26 @@ type TimeSharing struct {
 	// after Interval while the workload remains admitted (see README).
 	// Defaults to 100000.
 	NegativeBoost int32 `json:"negativeBoost,omitempty"`
+
+	// Ordering selects where a workload waits after it used its Interval and was preempted.
+	// - DefaultOrder: when a preempted workload returns to the queue, the booster removes the negative boost.
+	// - RoundRobin: in addition to DefaultOrder, the booster sets spec.yieldTime to the time when
+	//   the workload's QuotaReserved condition became False, in the same patch that removes the negative boost.
+	//   It needs the YieldTime feature gate of kueue-controller-manager.
+	// Defaults to DefaultOrder.
+	Ordering TimeSharingOrdering `json:"ordering,omitempty"`
 }
+
+// TimeSharingOrdering is the order in which workloads take turns in time sharing.
+type TimeSharingOrdering string
+
+const (
+	// DefaultOrder keeps the queue order of Kueue for a workload preempted after its interval.
+	DefaultOrder TimeSharingOrdering = "DefaultOrder"
+	// RoundRobin makes a workload preempted after its interval wait behind the
+	// workloads of the same priority that were already pending.
+	RoundRobin TimeSharingOrdering = "RoundRobin"
+)
 
 // Configuration defines the configuration for the kueue-priority-booster.
 type Configuration struct {
@@ -66,6 +85,7 @@ func Default() Configuration {
 		TimeSharing: TimeSharing{
 			Interval:      "0",
 			NegativeBoost: 100000,
+			Ordering:      DefaultOrder,
 		},
 	}
 }
@@ -74,6 +94,7 @@ func Default() Configuration {
 type ParsedConfiguration struct {
 	TimeSharingInterval time.Duration
 	NegativeBoostValue  int32
+	Ordering            TimeSharingOrdering
 	WorkloadSelector    labels.Selector
 	MaxWorkloadPriority *int32
 }
@@ -82,7 +103,16 @@ type ParsedConfiguration struct {
 func Parse(cfg Configuration) (*ParsedConfiguration, error) {
 	out := &ParsedConfiguration{
 		NegativeBoostValue:  cfg.TimeSharing.NegativeBoost,
+		Ordering:            cfg.TimeSharing.Ordering,
 		MaxWorkloadPriority: cfg.MaxWorkloadPriority,
+	}
+
+	switch out.Ordering {
+	case "":
+		out.Ordering = DefaultOrder
+	case DefaultOrder, RoundRobin:
+	default:
+		return nil, fmt.Errorf("invalid timeSharing.ordering %q: must be %q or %q", cfg.TimeSharing.Ordering, DefaultOrder, RoundRobin)
 	}
 
 	if cfg.TimeSharing.Interval != "" && cfg.TimeSharing.Interval != "0" {
