@@ -886,8 +886,8 @@ func baseCompareFunc(log logr.Logger, wo workload.Ordering, stickyMatches func(w
 			return cmpResult
 		}
 
-		tA := wo.GetQueueOrderTimestamp(a.Obj)
-		tB := wo.GetQueueOrderTimestamp(b.Obj)
+		tA := wo.GetQueueOrderTimestampInClusterQueue(a.Obj)
+		tB := wo.GetQueueOrderTimestampInClusterQueue(b.Obj)
 		if !tA.Equal(tB) {
 			if tA.Before(tB) {
 				return -1

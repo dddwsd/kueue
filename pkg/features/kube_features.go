@@ -1095,6 +1095,13 @@ const (
 	// controller does not build a Workload for it. Disable this gate to update
 	// existing Pods that carry such a count.
 	PodGroupValidateTotalCountAnnotation featuregate.Feature = "PodGroupValidateTotalCountAnnotation"
+
+	// owner: @dddwsd
+	// kep: https://github.com/kubernetes-sigs/kueue/tree/main/keps/11980-priority-booster-round-robin-order
+	//
+	// Enables the Workload spec.yieldTime field, which orders a pending Workload
+	// within its ClusterQueue by the time when it yielded its turn.
+	YieldTime featuregate.Feature = "YieldTime"
 )
 
 func init() {
@@ -1695,6 +1702,10 @@ var defaultVersionedFeatureGates = map[featuregate.Feature]featuregate.Versioned
 
 	PodGroupValidateTotalCountAnnotation: {
 		{Version: version.MustParse("0.21"), Default: true, PreRelease: featuregate.Beta},
+	},
+
+	YieldTime: {
+		{Version: version.MustParse("0.22"), Default: false, PreRelease: featuregate.Alpha},
 	},
 }
 

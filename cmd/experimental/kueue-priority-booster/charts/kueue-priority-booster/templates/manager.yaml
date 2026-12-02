@@ -8,6 +8,9 @@ data:
     timeSharing:
       interval: {{ .Values.kueuePriorityBooster.config.timeSharing.interval | quote }}
       negativeBoost: {{ .Values.kueuePriorityBooster.config.timeSharing.negativeBoost }}
+{{- with .Values.kueuePriorityBooster.config.timeSharing.ordering }}
+      ordering: {{ . | quote }}
+{{- end }}
 {{- if .Values.kueuePriorityBooster.config.workloadSelector }}
     workloadSelector:
 {{ toYaml .Values.kueuePriorityBooster.config.workloadSelector | nindent 6 }}
