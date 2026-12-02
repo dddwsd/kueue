@@ -360,6 +360,45 @@ func TestReconcileGenericJob(t *testing.T) {
 				GenerateWorkloadNameWithExtra(testJobName, types.UID(testJobName), testGVK, "7-scale-up-probe-3"),
 			},
 		},
+		"elastic scale-up of a quota-reserved slice creates a replacement slice without the yield time": {
+			req: baseReq,
+			job: baseJob.Clone().
+				Generation(1).
+				Parallelism(5).
+				SetAnnotation(workloadslicing.EnabledAnnotationKey, workloadslicing.EnabledAnnotationValue).
+				Obj(),
+			podSets: []kueue.PodSet{
+				*utiltestingapi.MakePodSet("main", 5).Obj(),
+			},
+			objs: []client.Object{
+				baseWl.Clone().Name("job-test-job-1").
+					Annotations(map[string]string{
+						workloadslicing.EnabledAnnotationKey: workloadslicing.EnabledAnnotationValue,
+						kueue.WorkloadSliceNameAnnotation:    "job-test-job-1",
+					}).
+					ReserveQuotaAt(reservedIn, reservedAt).
+					YieldTime(reservedAt).
+					Obj(),
+			},
+			wantWorkloads: []kueue.Workload{
+				*baseWl.Clone().Name("job-test-job-1").
+					Annotations(map[string]string{
+						workloadslicing.EnabledAnnotationKey: workloadslicing.EnabledAnnotationValue,
+						kueue.WorkloadSliceNameAnnotation:    "job-test-job-1",
+					}).
+					ReserveQuotaAt(reservedIn, reservedAt).
+					YieldTime(reservedAt).
+					Obj(),
+				*baseWl.Clone().Name(GenerateWorkloadNameWithExtra(testJobName, types.UID(testJobName), testGVK, "1")).
+					PodSets(*utiltestingapi.MakePodSet("main", 5).Obj()).
+					Annotations(map[string]string{
+						workloadslicing.EnabledAnnotationKey:        workloadslicing.EnabledAnnotationValue,
+						kueue.WorkloadSliceNameAnnotation:           "job-test-job-1",
+						workloadslicing.WorkloadSliceReplacementFor: metav1.NamespaceDefault + "/job-test-job-1",
+					}).
+					Obj(),
+			},
+		},
 		"propagate partial preemption annotations to workload": {
 			featureGates: map[featuregate.Feature]bool{features.ElasticJobsViaWorkloadSlices: false},
 			req:          baseReq,
